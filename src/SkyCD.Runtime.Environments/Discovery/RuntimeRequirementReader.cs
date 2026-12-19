@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using SkyCD.Runtime.Environments.Models;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Discovery;
 
 /// <summary>Reads runtime requirements from an assembly file without loading or executing it.</summary>
 public static class RuntimeRequirementReader
 {
-    private const string RuntimeAttributeName = "SkyCD.Runtime.Environments.RequiresRuntimeAttribute";
+    private const string RuntimeAttributeName = "SkyCD.Runtime.Environments.Attributes.RequiresRuntimeAttribute";
 
     public static IReadOnlyList<RuntimeRequirement> Read(string fullPath)
     {

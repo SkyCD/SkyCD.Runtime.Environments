@@ -6,8 +6,9 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using SkyCD.Runtime.Environments.Execution;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Discovery;
 
 internal static class RuntimeExecutableSearch
 {

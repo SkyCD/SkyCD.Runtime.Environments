@@ -10,8 +10,10 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using SkyCD.Runtime.Environments.Exceptions;
+using SkyCD.Runtime.Environments.Execution;
+using SkyCD.Runtime.Environments.Models;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Installation;
 
 internal sealed class RuntimeDownloads(HttpClient http)
 {

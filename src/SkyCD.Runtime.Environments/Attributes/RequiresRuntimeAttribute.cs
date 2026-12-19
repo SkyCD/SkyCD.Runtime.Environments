@@ -1,6 +1,7 @@
 using System;
+using SkyCD.Runtime.Environments.Models;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Attributes;
 
 /// <summary>Declares a runtime that the host must resolve before activating this assembly.</summary>
 [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]

@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Discovery;
 
 internal static class NpmInstallation
 {

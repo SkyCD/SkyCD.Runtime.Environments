@@ -1,4 +1,4 @@
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Models;
 
 /// <summary>Application-provided selection preferences for an execution environment.</summary>
 /// <param name="PreferLocal">Prefer a managed installation when one exists.</param>

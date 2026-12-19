@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Models;
 
 /// <summary>Settings for launching a runtime or its package manager.</summary>
 /// <param name="ExecutablePath">The absolute executable path.</param>

@@ -1,4 +1,5 @@
 using System;
+using SkyCD.Runtime.Environments.Models;
 
 namespace SkyCD.Runtime.Environments.Exceptions;
 

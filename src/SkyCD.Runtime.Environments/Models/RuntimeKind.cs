@@ -1,4 +1,4 @@
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Models;
 
 /// <summary>An execution environment managed by the library.</summary>
 public enum RuntimeKind

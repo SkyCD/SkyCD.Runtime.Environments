@@ -2,8 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using SkyCD.Runtime.Environments.Models;
 
-namespace SkyCD.Runtime.Environments;
+namespace SkyCD.Runtime.Environments.Management;
 
 /// <summary>Resolves external runtimes for application subprocesses.</summary>
 public interface IRuntimeManager

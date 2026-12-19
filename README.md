@@ -13,7 +13,8 @@ Create one manager for your application's runtime storage directory. Supply
 a preference provider if your application persists runtime selections.
 
 ```csharp
-using SkyCD.Runtime.Environments;
+using SkyCD.Runtime.Environments.Management;
+using SkyCD.Runtime.Environments.Models;
 
 var manager = new RuntimeManager(
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -50,7 +51,8 @@ single command.
 An assembly can declare which environments it requires:
 
 ```csharp
-using SkyCD.Runtime.Environments;
+using SkyCD.Runtime.Environments.Attributes;
+using SkyCD.Runtime.Environments.Models;
 
 [assembly: RequiresRuntime(RuntimeKind.NodeJs, "22.0")]
 [assembly: RequiresRuntime(RuntimeKind.Python, "3.12")]

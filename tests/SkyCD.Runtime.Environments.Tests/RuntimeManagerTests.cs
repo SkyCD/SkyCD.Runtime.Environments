@@ -11,7 +11,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using SkyCD.Runtime.Environments;
+using SkyCD.Runtime.Environments.Attributes;
+using SkyCD.Runtime.Environments.Discovery;
+using SkyCD.Runtime.Environments.Management;
+using SkyCD.Runtime.Environments.Models;
 using SkyCD.Runtime.Environments.Exceptions;
 using Xunit;
 
