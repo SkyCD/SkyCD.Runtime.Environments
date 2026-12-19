@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -11,8 +10,10 @@ using System.Threading.Tasks;
 using SkyCD.Runtime.Environments.Exceptions;
 using SkyCD.Runtime.Environments.Discovery;
 using SkyCD.Runtime.Environments.Execution;
-using SkyCD.Runtime.Environments.Installation;
 using SkyCD.Runtime.Environments.Models;
+using SkyCD.Runtime.Environments.Providers;
+using SkyCD.Runtime.Environments.Providers.NodeJs;
+using SkyCD.Runtime.Environments.Providers.Python;
 
 namespace SkyCD.Runtime.Environments.Management;
 
@@ -20,37 +21,52 @@ public sealed class RuntimeManager : IRuntimeManager
 {
     private static readonly HttpClient Http = new() { MaxResponseContentBufferSize = 8 * 1024 * 1024 };
     private readonly string root;
-    private readonly RuntimeDownloads downloads;
+    private readonly HttpClient http;
+    private readonly IReadOnlyDictionary<RuntimeKind, IRuntimeProvider> providers;
     private readonly Func<RuntimeKind, RuntimePreference> preferences;
-    private readonly Func<IEnumerable<string>> systemDirectories;
-    private readonly bool useStandardLocations;
-    private readonly Func<string, bool> isNativeExecutable;
     private readonly SemaphoreSlim operations = new(1);
 
     static RuntimeManager() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("SkyCD.Runtime.Environments");
 
-    /// <summary>Creates a manager for the supplied installation directory and application preferences.</summary>
+    /// <summary>Creates a manager for the supplied installation directory, preferences and optional provider collection.</summary>
     public RuntimeManager(string root, HttpClient? http = null,
-        Func<RuntimeKind, RuntimePreference>? preferences = null)
-        : this(root, http ?? Http, preferences, null, null)
+        Func<RuntimeKind, RuntimePreference>? preferences = null,
+        IEnumerable<IRuntimeProvider>? providers = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        this.root = Path.GetFullPath(root);
+        this.http = http ?? Http;
+        this.preferences = preferences ?? (_ => new RuntimePreference());
+        this.providers = (providers ?? DefaultProviders(new RuntimeSystemSearch())).ToDictionary(provider => provider.Kind);
+
+        var directoryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var provider in this.providers.Values)
+        {
+            var name = provider.StorageDirectoryName;
+            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." or ".lock" ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                name.Contains('/') || name.Contains('\\') || !directoryNames.Add(name))
+                throw new ArgumentException($"Invalid or duplicate provider storage directory: {name}.", nameof(providers));
+        }
     }
 
     internal RuntimeManager(string root, HttpClient http,
         Func<RuntimeKind, RuntimePreference>? preferences = null, Func<IEnumerable<string>>? systemDirectories = null,
         Func<string, bool>? isNativeExecutable = null)
+        : this(root, http, preferences, DefaultProviders(new RuntimeSystemSearch(systemDirectories, isNativeExecutable)))
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        this.root = Path.GetFullPath(root);
-        downloads = new RuntimeDownloads(http);
-        this.preferences = preferences ?? (_ => new RuntimePreference());
-        useStandardLocations = systemDirectories is null;
-        this.isNativeExecutable = isNativeExecutable ?? RuntimeExecutableSearch.IsNativeExecutable;
-        this.systemDirectories = systemDirectories ?? (() =>
-            (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator));
     }
 
-    private sealed record InstalledRuntime(Version Version, string[] Paths, DateTimeOffset Installed);
+    /// <summary>The environments registered with this manager.</summary>
+    public IReadOnlyCollection<RuntimeKind> SupportedKinds => providers.Keys.ToArray();
+
+    private static IRuntimeProvider[] DefaultProviders(RuntimeSystemSearch search) =>
+        [new NodeJsRuntimeProvider(search), new PythonRuntimeProvider(search)];
+
+    private IRuntimeProvider GetProvider(RuntimeKind kind) =>
+        providers.TryGetValue(kind, out var provider) ? provider : throw new ArgumentOutOfRangeException(nameof(kind));
+
+    private sealed record InstalledRuntime(Version Version, string?[] Paths, DateTimeOffset Installed);
 
     public Task<string?> ResolveRuntimePathAsync(RuntimeKind kind, Version? minimumVersion = null,
         CancellationToken cancellationToken = default) =>
@@ -68,31 +84,14 @@ public sealed class RuntimeManager : IRuntimeManager
         CancellationToken cancellationToken = default)
     {
         var installation = await FindInstallationAsync(kind, runtimePath, cancellationToken);
-        if (installation is null) return null;
-
-        if (kind == RuntimeKind.NodeJs)
-            return new RuntimeLaunch(installation.ExecutablePath, [installation.PackageManagerPath],
-                RuntimeEnvironment(kind, installation.ExecutablePath));
-
-        return new RuntimeLaunch(installation.PackageManagerPath, ["--no-config"],
-            new Dictionary<string, string?>
-            {
-                ["UV_PYTHON"] = installation.ExecutablePath,
-                ["UV_PYTHON_DOWNLOADS"] = "never",
-                ["UV_PYTHON_INSTALL_BIN"] = "false",
-                ["UV_PYTHON_NO_REGISTRY"] = "true",
-                ["UV_MANAGED_PYTHON"] = null,
-                ["UV_NO_MANAGED_PYTHON"] = null,
-                ["UV_CACHE_DIR"] = Path.Combine(KindRoot(kind), ".cache")
-            });
+        return installation is null ? null : GetProvider(kind).CreateManagerLaunch(installation, KindRoot(kind));
     }
 
     public async Task<RuntimeLaunch?> ResolveRuntimeLaunchAsync(RuntimeKind kind, string runtimePath,
         CancellationToken cancellationToken = default)
     {
         var installation = await FindInstallationAsync(kind, runtimePath, cancellationToken);
-        return installation is null ? null : new RuntimeLaunch(installation.ExecutablePath, [],
-            RuntimeEnvironment(kind, installation.ExecutablePath));
+        return installation is null ? null : GetProvider(kind).CreateRuntimeLaunch(installation);
     }
 
     public async Task<int?> RunRuntimeAsync(RuntimeKind kind, string runtimePath, IReadOnlyList<string> arguments,
@@ -100,30 +99,8 @@ public sealed class RuntimeManager : IRuntimeManager
         CancellationToken cancellationToken = default)
     {
         var launch = await ResolveRuntimeLaunchAsync(kind, runtimePath, cancellationToken);
-        return launch is null ? null : await RuntimeProcess.RunLaunchAsync(launch.ExecutablePath, arguments,
+        return launch is null ? null : await RuntimeProcess.RunLaunchAsync(launch.ExecutablePath, launch.PrefixArguments.Concat(arguments),
             workingDirectory, launch.Environment, environment, cancellationToken);
-    }
-
-    private static IReadOnlyDictionary<string, string?> RuntimeEnvironment(RuntimeKind kind, string executable)
-    {
-        var directory = Path.GetDirectoryName(executable)!;
-        var searchPath = Environment.GetEnvironmentVariable("PATH");
-        var environment = new Dictionary<string, string?>
-        {
-            ["PATH"] = string.IsNullOrEmpty(searchPath) ? directory : directory + Path.PathSeparator + searchPath
-        };
-        if (kind == RuntimeKind.NodeJs)
-        {
-            environment["NODE_OPTIONS"] = null;
-            environment["NODE_PATH"] = null;
-        }
-        else
-        {
-            environment["PYTHONHOME"] = null;
-            environment["PYTHONPATH"] = null;
-        }
-
-        return environment;
     }
 
     public async Task<int?> RunManagerAsync(RuntimeKind kind, string runtimePath, IReadOnlyList<string> arguments,
@@ -143,12 +120,11 @@ public sealed class RuntimeManager : IRuntimeManager
         CancellationToken cancellationToken)
     {
         if (!Path.IsPathFullyQualified(runtimePath)) return null;
-        var local = ReadManaged(kind).FirstOrDefault(item => SystemPathComparer.Equals(item.ExecutablePath, runtimePath));
+        var local = ReadManaged(kind).FirstOrDefault(item => RuntimeSystemSearch.PathComparer.Equals(item.ExecutablePath, runtimePath));
         if (local is not null) return local;
-        await foreach (var system in FindSystemInstallationsAsync(kind,
-                           version => kind != RuntimeKind.Python || version.Major >= 3, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
         {
-            if (SameSystemPath(system.ExecutablePath, runtimePath)) return system;
+            if (SameSystemPath(kind, system.ExecutablePath, runtimePath)) return system;
         }
 
         return null;
@@ -169,11 +145,11 @@ public sealed class RuntimeManager : IRuntimeManager
     private async Task<RuntimeInstallation> ResolveCoreAsync(RuntimeKind kind, Version? minimum,
         CancellationToken cancellationToken)
     {
-        _ = KindRoot(kind);
-        if (kind == RuntimeKind.Python && (minimum is null || minimum.Major < 3))
-            minimum = new Version(3, 0);
+        var provider = GetProvider(kind);
+        if (provider.MinimumSupportedVersion is { } supported && (minimum is null || minimum < supported))
+            minimum = supported;
 
-        bool Matches(Version version) => MeetsMinimum(version, minimum);
+        bool Matches(Version version) => RuntimeVersion.MeetsMinimum(version, minimum);
         var preference = preferences(kind);
         var local = ReadManaged(kind).FirstOrDefault();
         if (preference.PreferLocal)
@@ -184,10 +160,9 @@ public sealed class RuntimeManager : IRuntimeManager
         }
 
         RuntimeInstallation? latestSystem = null;
-        await foreach (var system in FindSystemInstallationsAsync(kind,
-                           version => kind != RuntimeKind.Python || version.Major >= 3, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
         {
-            if (!preference.PreferLocal && preference.PreferredSystemPath is { } path && SameSystemPath(system.ExecutablePath, path))
+            if (!preference.PreferLocal && preference.PreferredSystemPath is { } path && SameSystemPath(kind, system.ExecutablePath, path))
             {
                 EnsureMinimum(kind, system.Version, minimum);
                 return system;
@@ -205,15 +180,14 @@ public sealed class RuntimeManager : IRuntimeManager
     {
         var local = ReadManaged(kind).FirstOrDefault();
         var systems = new List<RuntimeSystemInstallation>();
-        await foreach (var system in FindSystemInstallationsAsync(kind,
-                           version => kind != RuntimeKind.Python || version.Major >= 3, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
         {
             systems.Add(new RuntimeSystemInstallation(system, await ProbeManagerAsync(kind, system, cancellationToken)));
         }
 
         var preference = preferences(kind);
         var preferred = preference.PreferredSystemPath is { } path
-            ? systems.FirstOrDefault(system => SameSystemPath(system.Installation.ExecutablePath, path)) : null;
+            ? systems.FirstOrDefault(system => SameSystemPath(kind, system.Installation.ExecutablePath, path)) : null;
         var active = preferred ?? systems.MaxBy(system => system.Installation.Version);
         return new RuntimeStatus(local, systems, active?.Installation.ExecutablePath, preference.PreferLocal,
             await ProbeManagerAsync(kind, local, cancellationToken), preference.PreferredSystemPath);
@@ -246,12 +220,10 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private static Task<Version?> ProbeManagerAsync(RuntimeKind kind, RuntimeInstallation? installation,
-        CancellationToken cancellationToken) => installation is null
-        ? Task.FromResult<Version?>(null)
-        : kind == RuntimeKind.NodeJs
-            ? Task.FromResult(NpmInstallation.ReadVersion(installation.PackageManagerPath))
-            : ProbeUvAsync(installation.PackageManagerPath, cancellationToken);
+    private Task<Version?> ProbeManagerAsync(RuntimeKind kind, RuntimeInstallation? installation,
+        CancellationToken cancellationToken) => installation?.PackageManagerPath is { } manager
+        ? GetProvider(kind).ProbeManagerVersionAsync(manager, cancellationToken)
+        : Task.FromResult<Version?>(null);
 
     private async Task<FileStream> LockInstallationAsync(CancellationToken cancellationToken)
     {
@@ -278,14 +250,14 @@ public sealed class RuntimeManager : IRuntimeManager
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
-        var previous = ReadManaged(kind).FirstOrDefault(item => MeetsMinimum(item.Version, minimum));
+        var provider = GetProvider(kind);
+        if (provider.MinimumSupportedVersion is { } supported && (minimum is null || minimum < supported))
+            minimum = supported;
+        var previous = ReadManaged(kind).FirstOrDefault(item => RuntimeVersion.MeetsMinimum(item.Version, minimum));
         var directory = Directory.CreateDirectory(Path.Combine(KindRoot(kind), Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            var paths = kind == RuntimeKind.NodeJs
-                ? await downloads.InstallNodeAsync(directory, version => MeetsMinimum(version, minimum),
-                    previous?.Version, timeout.Token)
-                : await downloads.InstallPythonAsync(directory, minimum, timeout.Token);
+            var paths = await provider.InstallAsync(directory, minimum, previous?.Version, http, timeout.Token);
             if (paths is null && previous is not null)
             {
                 Directory.Delete(directory, recursive: true);
@@ -293,25 +265,26 @@ public sealed class RuntimeManager : IRuntimeManager
             }
             if (paths is null) throw new RuntimeUnavailableException(kind);
 
-            var executable = ResolveChild(directory, paths[0]);
-            var manager = ResolveChild(directory, paths[1]);
-            if (executable is null || manager is null ||
-                await ProbeRuntimeAsync(kind, executable, timeout.Token) is not { } found)
+            var executable = ResolveChild(directory, paths.ExecutablePath);
+            var manager = paths.PackageManagerPath is { } managerPath ? ResolveChild(directory, managerPath) : null;
+            if (executable is null || (paths.PackageManagerPath is not null && manager is null) ||
+                await provider.ProbeRuntimeVersionAsync(executable, timeout.Token) is not { } found)
                 throw new RuntimeUnavailableException(kind);
-            EnsureMinimum(kind, found, minimum);
+            EnsureMinimum(kind, found, minimum ?? provider.MinimumSupportedVersion);
 
+            var installation = new RuntimeInstallation(executable, found, manager);
             if (previous is not null && (previous.Version > found || previous.Version == found &&
-                await ProbeUvAsync(manager, timeout.Token) <= await ProbeUvAsync(previous.PackageManagerPath, timeout.Token)))
+                !await HasNewerManagerAsync(kind, previous, installation, timeout.Token)))
             {
                 Directory.Delete(directory, recursive: true);
                 return previous;
             }
 
-            var manifest = new InstalledRuntime(found, paths, DateTimeOffset.UtcNow);
+            var manifest = new InstalledRuntime(found, [paths.ExecutablePath, paths.PackageManagerPath], DateTimeOffset.UtcNow);
             var staging = Path.Combine(directory, "runtime.pending");
             await File.WriteAllTextAsync(staging, JsonSerializer.Serialize(manifest), timeout.Token);
             File.Move(staging, Path.Combine(directory, "runtime.json"));
-            return new RuntimeInstallation(executable, found, manager);
+            return installation;
         }
         catch
         {
@@ -322,12 +295,17 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private string KindRoot(RuntimeKind kind) => Path.Combine(root, kind switch
+    private async Task<bool> HasNewerManagerAsync(RuntimeKind kind, RuntimeInstallation previous,
+        RuntimeInstallation candidate, CancellationToken cancellationToken)
     {
-        RuntimeKind.NodeJs => "node",
-        RuntimeKind.Python => "python",
-        _ => throw new ArgumentOutOfRangeException(nameof(kind))
-    });
+        if (candidate.PackageManagerPath is null) return false;
+        if (previous.PackageManagerPath is null) return true;
+        var current = await ProbeManagerAsync(kind, previous, cancellationToken);
+        var next = await ProbeManagerAsync(kind, candidate, cancellationToken);
+        return next is not null && (current is null || next > current);
+    }
+
+    private string KindRoot(RuntimeKind kind) => Path.Combine(root, GetProvider(kind).StorageDirectoryName);
 
     private IEnumerable<RuntimeInstallation> ReadManaged(RuntimeKind kind)
     {
@@ -356,13 +334,19 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private static RuntimeInstallation? ReadInstallation(string directory, InstalledRuntime manifest) =>
-        manifest.Paths is [var executablePath, var managerPath] && manifest.Version is not null &&
-        ResolveChild(directory, executablePath) is { } executable && ResolveChild(directory, managerPath) is { } manager
+    private static RuntimeInstallation? ReadInstallation(string directory, InstalledRuntime manifest)
+    {
+        if (manifest.Paths is not [var executablePath, var managerPath] || manifest.Version is null ||
+            ResolveChild(directory, executablePath) is not { } executable)
+            return null;
+
+        var manager = managerPath is null ? null : ResolveChild(directory, managerPath);
+        return managerPath is null || manager is not null
             ? new RuntimeInstallation(executable, manifest.Version, manager)
             : null;
+    }
 
-    private static string? ResolveChild(string directory, string relative)
+    private static string? ResolveChild(string directory, string? relative)
     {
         if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative)) return null;
         var path = Path.GetFullPath(relative, directory);
@@ -371,120 +355,28 @@ public sealed class RuntimeManager : IRuntimeManager
             : null;
     }
 
-    private async IAsyncEnumerable<RuntimeInstallation> FindSystemInstallationsAsync(RuntimeKind kind, Func<Version, bool> matches,
+    private async IAsyncEnumerable<RuntimeInstallation> FindSystemInstallationsAsync(RuntimeKind kind,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var directories = systemDirectories().Where(Path.IsPathFullyQualified).Distinct(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
-        var names = kind == RuntimeKind.NodeJs ? new[] { "node" } : ["python3", "python"];
-        var uv = kind == RuntimeKind.Python ? await FindSystemUvAsync(directories, cancellationToken) : null;
-        if (kind == RuntimeKind.Python && uv is null) yield break;
-        var seen = new HashSet<string>(SystemPathComparer);
-        await foreach (var executable in FindRuntimePathsAsync(kind, names, directories, cancellationToken))
+        var provider = GetProvider(kind);
+        var seen = new HashSet<string>(RuntimeSystemSearch.PathComparer);
+        await foreach (var installation in provider.DiscoverSystemAsync(cancellationToken))
         {
-            var identity = SystemIdentity(executable);
-            if (seen.Contains(identity) || !isNativeExecutable(executable)) continue;
-            var manager = uv ?? NpmInstallation.FindCli(Path.GetDirectoryName(executable)!);
-            if (manager is null ||
-                await ProbeRuntimeAsync(kind, executable, cancellationToken) is not { } version || !matches(version))
-                continue;
-
-            seen.Add(identity);
-            yield return new RuntimeInstallation(executable, version, manager);
+            if (RuntimeVersion.MeetsMinimum(installation.Version, provider.MinimumSupportedVersion) &&
+                seen.Add(provider.GetSystemIdentity(installation.ExecutablePath)))
+                yield return installation;
         }
     }
 
-    private async IAsyncEnumerable<string> FindRuntimePathsAsync(RuntimeKind kind, string[] names, string[] directories,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+    private bool SameSystemPath(RuntimeKind kind, string first, string second)
     {
-        foreach (var name in names)
-        {
-            await foreach (var path in RuntimeExecutableSearch.FindAsync(name, directories, useStandardLocations,
-                               cancellationToken))
-                yield return path;
-        }
-
-        if (kind != RuntimeKind.Python) yield break;
-        foreach (var path in RuntimeExecutableSearch.FindVersionedPython(directories, useStandardLocations))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            yield return path;
-        }
-    }
-
-    private static StringComparer SystemPathComparer =>
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
-    private static bool SameSystemPath(string first, string second) =>
-        SystemPathComparer.Equals(SystemIdentity(first), SystemIdentity(second));
-
-    private static string SystemIdentity(string path)
-    {
-        try
-        {
-            var directory = new DirectoryInfo(Path.GetDirectoryName(path)!);
-            if (directory.ResolveLinkTarget(true) is { } target)
-                path = Path.Combine(target.FullName, Path.GetFileName(path));
-
-            // Virtual environments can share the same Python executable and still have different libraries.
-            if (Path.GetDirectoryName(path) is { } bin &&
-                (File.Exists(Path.Combine(bin, "pyvenv.cfg")) || File.Exists(Path.Combine(bin, "..", "pyvenv.cfg"))))
-                return path;
-
-            return File.ResolveLinkTarget(path, true)?.FullName ?? path;
-        }
-        catch (IOException) { return path; }
-        catch (UnauthorizedAccessException) { return path; }
-    }
-
-    private async Task<string?> FindSystemUvAsync(string[] directories, CancellationToken cancellationToken)
-    {
-        await foreach (var executable in RuntimeExecutableSearch.FindAsync("uv", directories, useStandardLocations,
-                           cancellationToken))
-        {
-            if (isNativeExecutable(executable) && await ProbeUvAsync(executable, cancellationToken) is not null)
-                return executable;
-        }
-
-        return null;
-    }
-
-    private static Task<Version?> ProbeRuntimeAsync(RuntimeKind kind, string path, CancellationToken cancellationToken) =>
-        kind == RuntimeKind.NodeJs
-            ? ProbeVersionAsync(path, ["-p", "process.release.name + ':' + process.versions.node"], "node:", cancellationToken)
-            : ProbeVersionAsync(path, ["-I", "-S", "-c",
-                "import sys; v=sys.version_info; print('python:%d.%d.%d' % v[:3] if v.releaselevel == 'final' else '')"],
-                "python:", cancellationToken);
-
-    private static Task<Version?> ProbeUvAsync(string path, CancellationToken cancellationToken) =>
-        ProbeVersionAsync(path, ["--version"], "uv ", cancellationToken);
-
-    private static async Task<Version?> ProbeVersionAsync(string path, string[] arguments, string prefix,
-        CancellationToken cancellationToken)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(3));
-        try
-        {
-            var output = await RuntimeProcess.RunAsync(path, arguments, timeout.Token, cleanRuntimeEnvironment: true);
-            return output?.StartsWith(prefix, StringComparison.Ordinal) == true &&
-                Version.TryParse(output[prefix.Length..].Split(' ', 2)[0], out var version) ? version : null;
-        }
-        catch (Win32Exception) { return null; }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
+        var provider = GetProvider(kind);
+        return RuntimeSystemSearch.PathComparer.Equals(provider.GetSystemIdentity(first), provider.GetSystemIdentity(second));
     }
 
     private static void EnsureMinimum(RuntimeKind kind, Version found, Version? minimum)
     {
-        if (minimum is not null && found < Normalize(minimum))
+        if (minimum is not null && !RuntimeVersion.MeetsMinimum(found, minimum))
             throw new RuntimeVersionTooOldException(kind, found, minimum);
     }
-
-    // A major/minor request is equivalent to that release with a zero patch.
-    private static bool MeetsMinimum(Version version, Version? minimum) =>
-        minimum is null || version >= Normalize(minimum);
-
-    private static Version Normalize(Version version) => version.Build < 0
-        ? new Version(version.Major, version.Minor, 0)
-        : version;
 }

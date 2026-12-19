@@ -72,8 +72,7 @@ internal static class RuntimeProcess
     }
 
     internal static async Task<string?> RunAsync(string executable, IEnumerable<string> arguments,
-        CancellationToken cancellationToken, string? pythonRoot = null, string? searchPath = null,
-        bool cleanRuntimeEnvironment = false)
+        CancellationToken cancellationToken, IReadOnlyDictionary<string, string?>? environment = null)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -86,24 +85,7 @@ internal static class RuntimeProcess
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
-        if (searchPath is not null) start.Environment["PATH"] = searchPath;
-        if (cleanRuntimeEnvironment)
-        {
-            start.Environment.Remove("NODE_OPTIONS");
-            start.Environment.Remove("NODE_PATH");
-        }
-
-        if (pythonRoot is not null)
-        {
-            foreach (var name in new[] { "UV_PYTHON", "UV_PYTHON_INSTALL_MIRROR", "UV_PYTHON_DOWNLOADS_JSON_URL",
-                         "UV_PYTHON_INSTALL_BIN", "UV_NO_MANAGED_PYTHON", "UV_PYTHON_PREFERENCE", "VIRTUAL_ENV",
-                         "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH" })
-                start.Environment.Remove(name);
-            start.Environment["UV_PYTHON_INSTALL_DIR"] = pythonRoot;
-            start.Environment["UV_PYTHON_NO_REGISTRY"] = "true";
-            start.Environment["UV_PYTHON_DOWNLOADS"] = "automatic";
-            start.Environment["UV_CACHE_DIR"] = System.IO.Path.Combine(pythonRoot, ".cache");
-        }
+        if (environment is not null) ApplyEnvironment(start, environment);
 
         using var process = Process.Start(start);
         if (process is null) return null;

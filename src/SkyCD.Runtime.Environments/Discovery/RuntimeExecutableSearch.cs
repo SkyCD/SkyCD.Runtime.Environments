@@ -13,6 +13,7 @@ namespace SkyCD.Runtime.Environments.Discovery;
 internal static class RuntimeExecutableSearch
 {
     internal static async IAsyncEnumerable<string> FindAsync(string name, string[] directories, bool useStandardLocations,
+        IEnumerable<string> windowsDirectories,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var windows = OperatingSystem.IsWindows();
@@ -51,7 +52,7 @@ internal static class RuntimeExecutableSearch
         }
 
         if (!useStandardLocations) yield break;
-        foreach (var directory in StandardDirectories(name))
+        foreach (var directory in StandardDirectories(windowsDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(directory, executable);
@@ -59,50 +60,15 @@ internal static class RuntimeExecutableSearch
         }
     }
 
-    internal static IEnumerable<string> FindVersionedPython(string[] directories, bool useStandardLocations)
-    {
-        if (OperatingSystem.IsWindows()) yield break;
-        var search = useStandardLocations ? directories.Concat(StandardDirectories("python3")) : directories;
-        foreach (var directory in search.Distinct(StringComparer.Ordinal))
-        {
-            string[] candidates;
-            try { candidates = Directory.GetFiles(directory, "python3.*"); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var path in candidates.OrderBy(static candidate => candidate, StringComparer.Ordinal))
-            {
-                if (Version.TryParse(Path.GetFileName(path).AsSpan("python".Length), out _) && IsCandidate(path))
-                    yield return path;
-            }
-        }
-    }
-
-    private static bool IsCandidate(string path) => Path.IsPathFullyQualified(path) && File.Exists(path) &&
+    internal static bool IsCandidate(string path) => Path.IsPathFullyQualified(path) && File.Exists(path) &&
         (!OperatingSystem.IsWindows() ||
          Path.GetFileName(Path.GetDirectoryName(path))?.Equals("WindowsApps", StringComparison.OrdinalIgnoreCase) != true);
 
-    private static IEnumerable<string> StandardDirectories(string name)
-    {
-        if (!OperatingSystem.IsWindows()) return OperatingSystem.IsMacOS()
-            ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/opt/local/bin"]
-            : ["/usr/local/bin", "/usr/bin", "/bin"];
-
-        if (name == "node")
-        {
-            return new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }
-                .Select(Environment.GetFolderPath).Where(Path.IsPathFullyQualified)
-                .Select(path => Path.Combine(path, "nodejs"));
-        }
-
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!Path.IsPathFullyQualified(local)) return [];
-        if (name == "uv") return [Path.Combine(local, "Programs", "uv")];
-        var python = Path.Combine(local, "Programs", "Python");
-        try { return Directory.Exists(python) ? Directory.GetDirectories(python, "Python3*") : []; }
-        catch (IOException) { return []; }
-        catch (UnauthorizedAccessException) { return []; }
-    }
+    internal static IEnumerable<string> StandardDirectories(IEnumerable<string> windowsDirectories) =>
+        OperatingSystem.IsWindows() ? windowsDirectories
+            : OperatingSystem.IsMacOS()
+                ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/opt/local/bin"]
+                : ["/usr/local/bin", "/usr/bin", "/bin"];
 
     private static async Task<string?> LocateAsync(string command, string[] arguments, string searchPath,
         CancellationToken cancellationToken)
@@ -112,7 +78,7 @@ internal static class RuntimeExecutableSearch
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
         try
         {
-            return await RuntimeProcess.RunAsync(command, arguments, timeout.Token, searchPath: searchPath);
+            return await RuntimeProcess.RunAsync(command, arguments, timeout.Token, new Dictionary<string, string?> { ["PATH"] = searchPath });
         }
         catch (Win32Exception) { return null; }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }

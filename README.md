@@ -46,6 +46,23 @@ the executable, prefix arguments and environment for a caller-managed
 process. `RunRuntimeAsync` and `RunManagerAsync` execute and await a
 single command.
 
+## Environment providers
+
+`IRuntimeProvider` defines the environment-specific operations. The
+default manager registers `NodeJsRuntimeProvider` and
+`PythonRuntimeProvider`. Each provider performs system discovery, version
+probing, managed installation and launch configuration.
+
+The manager handles version selection, installation manifests, storage,
+locking and command execution for all providers. Applications can enumerate
+`SupportedKinds` and supply a custom provider collection through the
+`providers` constructor argument.
+
+To add a new built-in environment, define its `RuntimeKind`, implement
+`IRuntimeProvider` in a dedicated provider folder and register it in the
+default provider collection. The provider can omit its package manager
+when the environment has none.
+
 ## Assembly requirements
 
 An assembly can declare which environments it requires:
