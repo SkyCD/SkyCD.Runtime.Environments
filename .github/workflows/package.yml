@@ -1,0 +1,62 @@
+name: Build execution environments package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet restore SkyCD.Runtime.Environments.slnx --locked-mode
+      - run: dotnet format SkyCD.Runtime.Environments.slnx --verify-no-changes --no-restore --verbosity minimal
+      - run: dotnet test SkyCD.Runtime.Environments.slnx -c Release --no-restore
+      - run: dotnet pack src/SkyCD.Runtime.Environments -c Release --no-build -o artifacts
+      - name: Verify release tag
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(dotnet msbuild src/SkyCD.Runtime.Environments -getProperty:PackageVersion)"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: package
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+
+  required-checks:
+    name: Required checks
+    if: always()
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Required checks
+        env:
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: test "$PACKAGE_RESULT" = success
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [package, required-checks]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: artifacts
+      - name: Publish to GitHub Packages
+        env:
+          NUGET_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+        run: dotnet nuget push 'artifacts/*.nupkg' --source https://nuget.pkg.github.com/SkyCD/index.json --api-key "$NUGET_API_KEY" --skip-duplicate

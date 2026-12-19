@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/SkyCD.Runtime.Environments/SkyCD.Runtime.Environments.csproj" />
+  <Project Path="tests/SkyCD.Runtime.Environments.Tests/SkyCD.Runtime.Environments.Tests.csproj" />
+</Solution>
