@@ -15,11 +15,15 @@ using SkyCD.Runtime.Environments.Attributes;
 using SkyCD.Runtime.Environments.Discovery;
 using SkyCD.Runtime.Environments.Management;
 using SkyCD.Runtime.Environments.Models;
+using SkyCD.Runtime.Environments.Providers.NodeJs;
+using SkyCD.Runtime.Environments.Providers.Python;
 using SkyCD.Runtime.Environments.Exceptions;
+using SkyCD.Runtime.Environments.Tests.Fixtures;
 using Xunit;
 
-[assembly: RequiresRuntime(RuntimeKind.NodeJs, "91.0")]
-[assembly: RequiresRuntime(RuntimeKind.Python)]
+[assembly: RequiresRuntime(typeof(NodeJsRuntimeProvider), "91.0")]
+[assembly: RequiresRuntime(typeof(PythonRuntimeProvider))]
+[assembly: RequiresRuntime(typeof(StubRuntimeProvider), "4.0")]
 
 namespace SkyCD.Runtime.Environments.Tests;
 
@@ -34,23 +38,23 @@ public sealed class RuntimeManagerTests
         using var http = new HttpClient(feed);
         var service = new RuntimeManager(workspace.Root, http, systemDirectories: () => []);
         var installations = await Task.WhenAll(
-            service.ResolveRuntimePathAsync(RuntimeKind.NodeJs, new Version(91, 0)),
-            service.ResolveRuntimePathAsync(RuntimeKind.NodeJs, new Version(91, 0)));
+            service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider), new Version(91, 0)),
+            service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider), new Version(91, 0)));
 
         var executable = Assert.IsType<string>(installations[0]);
         Assert.Equal(executable, installations[1]);
-        var status = await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None);
+        var status = await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
         Assert.Equal(new Version(91, 0, 0), status.Local?.Version);
-        Assert.Equal(executable, await service.ResolveManagerPathAsync(RuntimeKind.NodeJs, executable));
-        var args = await service.ResolveManagerArgsAsync(RuntimeKind.NodeJs, executable);
+        Assert.Equal(executable, await service.ResolveManagerPathAsync(typeof(NodeJsRuntimeProvider), executable));
+        var args = await service.ResolveManagerArgsAsync(typeof(NodeJsRuntimeProvider), executable);
         Assert.NotNull(args);
         Assert.True(File.Exists(Assert.Single(args)));
-        await service.InstallOrUpdateAsync(RuntimeKind.NodeJs, CancellationToken.None);
+        await service.InstallOrUpdateAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
         Assert.Equal(1, feed.ArchiveRequests);
 
-        await service.RemoveAsync(RuntimeKind.NodeJs, CancellationToken.None);
+        await service.RemoveAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
         Assert.False(File.Exists(executable));
-        Assert.Null((await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None)).Local);
+        Assert.Null((await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None)).Local);
     }
 
     [Fact]
@@ -73,14 +77,14 @@ public sealed class RuntimeManagerTests
         var service = new RuntimeManager(workspace.CreateDirectory("runtimes"), http,
             systemDirectories: () => [system], isNativeExecutable: _ => true);
 
-        Assert.Equal(python, await service.ResolveRuntimePathAsync(RuntimeKind.Python));
-        Assert.Equal(uv, await service.ResolveManagerPathAsync(RuntimeKind.Python, python));
-        var args = await service.ResolveManagerArgsAsync(RuntimeKind.Python, python);
+        Assert.Equal(python, await service.ResolveRuntimePathAsync(typeof(PythonRuntimeProvider)));
+        Assert.Equal(uv, await service.ResolveManagerPathAsync(typeof(PythonRuntimeProvider), python));
+        var args = await service.ResolveManagerArgsAsync(typeof(PythonRuntimeProvider), python);
         Assert.NotNull(args);
         Assert.Equal("--no-config", Assert.Single(args));
 
         var launch = Assert.IsType<RuntimeLaunch>(
-            await service.ResolveManagerLaunchAsync(RuntimeKind.Python, python));
+            await service.ResolveManagerLaunchAsync(typeof(PythonRuntimeProvider), python));
         Assert.Equal(uv, launch.ExecutablePath);
         Assert.Equal("--no-config", Assert.Single(launch.PrefixArguments));
         Assert.Equal(python, launch.Environment["UV_PYTHON"]);
@@ -93,7 +97,7 @@ public sealed class RuntimeManagerTests
             ["UV_TOOL_DIR"] = toolDirectory,
             ["UV_PYTHON_DOWNLOADS"] = "automatic"
         };
-        var exitCode = await service.RunManagerAsync(RuntimeKind.Python, python,
+        var exitCode = await service.RunManagerAsync(typeof(PythonRuntimeProvider), python,
             ["tool", "install", "test agent"], workingDirectory, environment);
         Assert.Equal(7, exitCode);
         Assert.Equal(["--no-config", "tool", "install", "test agent", python, "never", toolDirectory],
@@ -118,19 +122,19 @@ public sealed class RuntimeManagerTests
         WriteExecutable(Path.Combine(system, "uv"), "uv 0.13.0");
         var service = new RuntimeManager(workspace.CreateDirectory("runtimes"), http,
             systemDirectories: () => [system], isNativeExecutable: _ => true);
-        var path = Assert.IsType<string>(await service.ResolveRuntimePathAsync(RuntimeKind.Python));
+        var path = Assert.IsType<string>(await service.ResolveRuntimePathAsync(typeof(PythonRuntimeProvider)));
         var directory = workspace.CreateDirectory("working directory");
-        var launch = Assert.IsType<RuntimeLaunch>(await service.ResolveRuntimeLaunchAsync(RuntimeKind.Python, path));
+        var launch = Assert.IsType<RuntimeLaunch>(await service.ResolveRuntimeLaunchAsync(typeof(PythonRuntimeProvider), path));
         Assert.Equal(path, launch.ExecutablePath);
         Assert.Empty(launch.PrefixArguments);
         Assert.Null(launch.Environment["PYTHONHOME"]);
 
-        var exitCode = await service.RunRuntimeAsync(RuntimeKind.Python, path, ["script.py", "two words"], directory,
+        var exitCode = await service.RunRuntimeAsync(typeof(PythonRuntimeProvider), path, ["script.py", "two words"], directory,
             new Dictionary<string, string?> { ["ACP_TEST"] = "passed", ["PYTHONHOME"] = "ignored" });
 
         Assert.Equal(9, exitCode);
         Assert.Equal(["script.py", "two words", "passed", "unset"], File.ReadAllLines(Path.Combine(directory, "runtime.txt")));
-        Assert.Null(await service.RunRuntimeAsync(RuntimeKind.Python, Path.Combine(system, "other"), [], directory));
+        Assert.Null(await service.RunRuntimeAsync(typeof(PythonRuntimeProvider), Path.Combine(system, "other"), [], directory));
     }
 
     [Fact]
@@ -143,21 +147,25 @@ public sealed class RuntimeManagerTests
         var service = new RuntimeManager(workspace.Root, http, systemDirectories: () => []);
 
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            service.ResolveRuntimePathAsync(RuntimeKind.NodeJs, new Version(91, 0)));
+            service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider), new Version(91, 0)));
         Assert.Empty(Directory.GetDirectories(Path.Combine(workspace.Root, "node")));
 
         feed.ChecksumMatches = true;
-        var installed = await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs, new Version(91, 0));
+        var installed = await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider), new Version(91, 0));
         Assert.True(File.Exists(installed));
     }
 
     [Fact]
     public void ReadsRuntimeDeclarationWithoutExecutingAssembly()
     {
-        var requirements = RuntimeRequirementReader.Read(typeof(RuntimeManagerTests).Assembly.Location);
-        Assert.Equal(2, requirements.Count);
-        Assert.Contains(new RuntimeRequirement(RuntimeKind.NodeJs, new Version(91, 0)), requirements);
-        Assert.Contains(new RuntimeRequirement(RuntimeKind.Python, null), requirements);
+        var types = new[] { typeof(NodeJsRuntimeProvider), typeof(PythonRuntimeProvider), typeof(StubRuntimeProvider) };
+        var requirements = RuntimeRequirementReader.Read(typeof(RuntimeManagerTests).Assembly.Location, types);
+        Assert.Equal(3, requirements.Count);
+        Assert.Contains(new RuntimeRequirement(typeof(NodeJsRuntimeProvider), new Version(91, 0)), requirements);
+        Assert.Contains(new RuntimeRequirement(typeof(PythonRuntimeProvider), null), requirements);
+        Assert.Contains(new RuntimeRequirement(typeof(StubRuntimeProvider), new Version(4, 0)), requirements);
+        Assert.Throws<RuntimeProviderNotRegisteredException>(() => RuntimeRequirementReader.Read(
+            typeof(RuntimeManagerTests).Assembly.Location, [typeof(NodeJsRuntimeProvider), typeof(PythonRuntimeProvider)]));
     }
 
     [Theory]
@@ -180,30 +188,30 @@ public sealed class RuntimeManagerTests
         File.WriteAllText(Path.Combine(npm, "package.json"), """{"name":"npm","version":"10.0.0"}""");
         var service = new RuntimeManager(workspace.CreateDirectory("runtimes"), http, _ => preference, () => [system], _ => true);
 
-        Assert.Equal(node, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
-        Assert.Null((await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None)).Local);
+        Assert.Equal(node, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
+        Assert.Null((await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None)).Local);
         if (!validChecksum)
         {
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                service.InstallOrUpdateAsync(RuntimeKind.NodeJs, CancellationToken.None));
-            var failed = await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None);
+                service.InstallOrUpdateAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None));
+            var failed = await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
             Assert.Null(failed.Local);
             Assert.False(failed.PreferLocal);
-            Assert.Equal(node, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
+            Assert.Equal(node, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
             return;
         }
 
         preference = new RuntimePreference(PreferLocal: true);
-        var managed = await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs);
+        var managed = await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider));
         Assert.NotEqual(node, managed);
-        var status = await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None);
-        Assert.Equal(status.Local?.ExecutablePath, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
+        var status = await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
+        Assert.Equal(status.Local?.ExecutablePath, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
         Assert.Equal(new Version(91, 0, 0), status.Local?.Version);
         Assert.Equal(new Version(10, 0, 0), Assert.Single(status.SystemInstallations).ManagerVersion);
         Assert.True(status.PreferLocal);
         preference = new RuntimePreference();
-        Assert.Equal(node, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
-        Assert.NotNull((await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None)).Local);
+        Assert.Equal(node, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
+        Assert.NotNull((await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None)).Local);
     }
 
     [Theory]
@@ -234,7 +242,7 @@ public sealed class RuntimeManagerTests
 
         var service = new RuntimeManager(workspace.CreateDirectory("runtimes"), http,
             systemDirectories: () => [system]);
-        var status = await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None);
+        var status = await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
 
         Assert.Empty(status.SystemInstallations);
         Assert.False(File.Exists(Path.Combine(system, "invoked")));
@@ -268,23 +276,23 @@ public sealed class RuntimeManagerTests
 
         var root = workspace.CreateDirectory("runtimes");
         var service = new RuntimeManager(root, http, _ => preference, () => [older, newer, alias], _ => true);
-        var status = await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None);
+        var status = await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None);
         Assert.Equal([olderNode, newerNode], status.SystemInstallations.Select(system => system.Installation.ExecutablePath));
         Assert.Equal(newerNode, status.ActiveSystemPath);
 
         preference = new RuntimePreference(PreferredSystemPath: olderNode);
         service = new RuntimeManager(root, http, _ => preference, () => [older, newer, alias], _ => true);
-        Assert.Equal(olderNode, (await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None)).ActiveSystemPath);
-        Assert.Equal(olderNode, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
-        Assert.Null(await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs, new Version(24, 0)));
+        Assert.Equal(olderNode, (await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None)).ActiveSystemPath);
+        Assert.Equal(olderNode, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
+        Assert.Null(await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider), new Version(24, 0)));
         var error = await Assert.ThrowsAsync<RuntimeVersionTooOldException>(() =>
-            service.EnsureRuntimeAsync(RuntimeKind.NodeJs, new Version(24, 0)));
+            service.EnsureRuntimeAsync(typeof(NodeJsRuntimeProvider), new Version(24, 0)));
         Assert.Contains("22.0.0", error.Message);
         Assert.Contains("24.0", error.Message);
 
         File.Delete(olderNode);
-        Assert.Equal(newerNode, await service.ResolveRuntimePathAsync(RuntimeKind.NodeJs));
-        Assert.Equal(newerNode, (await service.InspectAsync(RuntimeKind.NodeJs, CancellationToken.None)).ActiveSystemPath);
+        Assert.Equal(newerNode, await service.ResolveRuntimePathAsync(typeof(NodeJsRuntimeProvider)));
+        Assert.Equal(newerNode, (await service.InspectAsync(typeof(NodeJsRuntimeProvider), CancellationToken.None)).ActiveSystemPath);
     }
 
     private static void WriteExecutable(string path, string version)

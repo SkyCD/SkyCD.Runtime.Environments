@@ -15,17 +15,23 @@ a preference provider if your application persists runtime selections.
 ```csharp
 using SkyCD.Runtime.Environments.Management;
 using SkyCD.Runtime.Environments.Models;
+using SkyCD.Runtime.Environments.Providers.Python;
+
+var savedPreferences = new Dictionary<string, RuntimePreference>
+{
+    ["Python"] = new(PreferLocal: true)
+};
 
 var manager = new RuntimeManager(
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "MyApp", "runtimes"),
-    preferences: kind => new RuntimePreference(PreferLocal: kind == RuntimeKind.Python));
+    preferences: provider => savedPreferences.GetValueOrDefault(provider.Id) ?? new RuntimePreference());
 
 IRuntimeManager runtimes = manager;
-var python = await runtimes.ResolveRuntimePathAsync(RuntimeKind.Python, new Version(3, 12));
+var python = await runtimes.ResolveRuntimePathAsync(typeof(PythonRuntimeProvider), new Version(3, 12));
 if (python is not null)
 {
-    await runtimes.RunRuntimeAsync(RuntimeKind.Python, python,
+    await runtimes.RunRuntimeAsync(typeof(PythonRuntimeProvider), python,
         ["script.py"], Directory.GetCurrentDirectory());
 }
 ```
@@ -55,13 +61,19 @@ probing, managed installation and launch configuration.
 
 The manager handles version selection, installation manifests, storage,
 locking and command execution for all providers. Applications can enumerate
-`SupportedKinds` and supply a custom provider collection through the
-`providers` constructor argument.
+`SupportedProviderTypes` and supply a custom provider collection through
+the `providers` constructor argument. APIs identify each provider by its
+concrete .NET type.
 
-To add a new built-in environment, define its `RuntimeKind`, implement
-`IRuntimeProvider` in a dedicated provider folder and register it in the
-default provider collection. The provider can omit its package manager
+To add an environment, implement `IRuntimeProvider` in a dedicated provider
+folder and register an instance. A provider can omit its package manager
 when the environment has none.
+
+The read-only `Id` property is a stable key for application persistence.
+The built-in IDs are exactly `NodeJs` and `Python`, matching the existing
+SkyCD database keys. Preference providers receive an `IRuntimeProvider`
+instance so an application can retrieve its persisted preferences by
+`provider.Id`. Provider IDs must be unique within a manager.
 
 ## Assembly requirements
 
@@ -69,16 +81,27 @@ An assembly can declare which environments it requires:
 
 ```csharp
 using SkyCD.Runtime.Environments.Attributes;
-using SkyCD.Runtime.Environments.Models;
+using SkyCD.Runtime.Environments.Providers.NodeJs;
+using SkyCD.Runtime.Environments.Providers.Python;
 
-[assembly: RequiresRuntime(RuntimeKind.NodeJs, "22.0")]
-[assembly: RequiresRuntime(RuntimeKind.Python, "3.12")]
+[assembly: RequiresRuntime(typeof(NodeJsRuntimeProvider), "22.0")]
+[assembly: RequiresRuntime(typeof(PythonRuntimeProvider), "3.12")]
 ```
 
-A host can read these declarations before loading the assembly using
-`RuntimeRequirementReader.Read(assemblyPath)`, resolve the requirements
-with `EnsureRuntimeAsync` and inject its configured `IRuntimeManager`
-into components. Hosts with isolated assembly load contexts should
+A host can read these declarations before loading the assembly by matching
+metadata against registered provider types, then resolve the requirements
+using its configured manager.
+
+```csharp
+using SkyCD.Runtime.Environments.Discovery;
+
+foreach (var requirement in RuntimeRequirementReader.Read(assemblyPath, manager.SupportedProviderTypes))
+{
+    await manager.EnsureRuntimeAsync(requirement.ProviderType, requirement.Minimum);
+}
+```
+
+The host can inject its configured `IRuntimeManager` into components. Hosts with isolated assembly load contexts should
 share this library's assembly so its public contract types retain
 their identity.
 

@@ -12,7 +12,7 @@ namespace SkyCD.Runtime.Environments.Tests.Fixtures;
 
 internal sealed class StubRuntimeProvider(RuntimeInstallation systemInstallation) : IRuntimeProvider
 {
-    public RuntimeKind Kind => RuntimeKind.NodeJs;
+    public string Id => "Stub";
     public string StorageDirectoryName => "stub";
     public Version? MinimumSupportedVersion => new Version(2, 0);
 

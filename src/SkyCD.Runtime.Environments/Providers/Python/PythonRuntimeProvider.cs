@@ -24,7 +24,7 @@ public sealed class PythonRuntimeProvider : IRuntimeProvider
 
     internal PythonRuntimeProvider(RuntimeSystemSearch search) => this.search = search;
 
-    public RuntimeKind Kind => RuntimeKind.Python;
+    public string Id => "Python";
     public string StorageDirectoryName => "python";
     public Version? MinimumSupportedVersion => new Version(3, 0);
 
@@ -184,7 +184,7 @@ public sealed class PythonRuntimeProvider : IRuntimeProvider
             (_, true, Architecture.Arm64) => "aarch64-apple-darwin",
             (_, _, Architecture.X64) when OperatingSystem.IsLinux() => "x86_64-unknown-linux-musl",
             (_, _, Architecture.Arm64) when OperatingSystem.IsLinux() => "aarch64-unknown-linux-musl",
-            _ => throw new RuntimeUnavailableException(RuntimeKind.Python)
+            _ => throw new RuntimeUnavailableException(Id)
         };
         var zip = OperatingSystem.IsWindows();
         var archive = $"uv-{target}" + (zip ? ".zip" : ".tar.gz");
@@ -192,7 +192,7 @@ public sealed class PythonRuntimeProvider : IRuntimeProvider
             "https://api.github.com/repos/astral-sh/uv/releases/latest", cancellationToken));
         var tag = release.RootElement.GetProperty("tag_name").GetString();
         if (!Version.TryParse(tag, out var version) || tag != version.ToString())
-            throw new RuntimeUnavailableException(RuntimeKind.Python);
+            throw new RuntimeUnavailableException(Id);
 
         var asset = release.RootElement.GetProperty("assets").EnumerateArray()
             .FirstOrDefault(item => item.GetProperty("name").GetString() == archive);
@@ -208,12 +208,12 @@ public sealed class PythonRuntimeProvider : IRuntimeProvider
         var environment = InstallEnvironment(pythonRoot);
         if (await RuntimeProcess.RunAsync(executable,
                 ["--no-config", "python", "install", "--no-bin", request], cancellationToken, environment) is null)
-            throw new RuntimeUnavailableException(RuntimeKind.Python);
+            throw new RuntimeUnavailableException(Id);
         var python = await RuntimeProcess.RunAsync(executable,
             ["--no-config", "python", "find", "--managed-python", "--no-project", request],
             cancellationToken, environment);
         if (python is null || !Path.IsPathFullyQualified(python))
-            throw new RuntimeUnavailableException(RuntimeKind.Python);
+            throw new RuntimeUnavailableException(Id);
 
         return new RuntimeInstallPaths(Path.GetRelativePath(directory, python), uv);
     }

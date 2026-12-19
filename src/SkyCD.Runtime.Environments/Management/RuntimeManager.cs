@@ -22,26 +22,30 @@ public sealed class RuntimeManager : IRuntimeManager
     private static readonly HttpClient Http = new() { MaxResponseContentBufferSize = 8 * 1024 * 1024 };
     private readonly string root;
     private readonly HttpClient http;
-    private readonly IReadOnlyDictionary<RuntimeKind, IRuntimeProvider> providers;
-    private readonly Func<RuntimeKind, RuntimePreference> preferences;
+    private readonly IReadOnlyDictionary<Type, IRuntimeProvider> providers;
+    private readonly Func<IRuntimeProvider, RuntimePreference> preferences;
     private readonly SemaphoreSlim operations = new(1);
 
     static RuntimeManager() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("SkyCD.Runtime.Environments");
 
     /// <summary>Creates a manager for the supplied installation directory, preferences and optional provider collection.</summary>
     public RuntimeManager(string root, HttpClient? http = null,
-        Func<RuntimeKind, RuntimePreference>? preferences = null,
+        Func<IRuntimeProvider, RuntimePreference>? preferences = null,
         IEnumerable<IRuntimeProvider>? providers = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         this.root = Path.GetFullPath(root);
         this.http = http ?? Http;
         this.preferences = preferences ?? (_ => new RuntimePreference());
-        this.providers = (providers ?? DefaultProviders(new RuntimeSystemSearch())).ToDictionary(provider => provider.Kind);
+        this.providers = (providers ?? DefaultProviders(new RuntimeSystemSearch())).ToDictionary(provider => provider.GetType());
 
         var directoryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var provider in this.providers.Values)
         {
+            if (string.IsNullOrWhiteSpace(provider.Id) || !ids.Add(provider.Id))
+                throw new ArgumentException($"Invalid or duplicate provider ID: {provider.Id}.", nameof(providers));
+
             var name = provider.StorageDirectoryName;
             if (string.IsNullOrWhiteSpace(name) || name is "." or ".." or ".lock" ||
                 name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -51,120 +55,126 @@ public sealed class RuntimeManager : IRuntimeManager
     }
 
     internal RuntimeManager(string root, HttpClient http,
-        Func<RuntimeKind, RuntimePreference>? preferences = null, Func<IEnumerable<string>>? systemDirectories = null,
+        Func<IRuntimeProvider, RuntimePreference>? preferences = null, Func<IEnumerable<string>>? systemDirectories = null,
         Func<string, bool>? isNativeExecutable = null)
         : this(root, http, preferences, DefaultProviders(new RuntimeSystemSearch(systemDirectories, isNativeExecutable)))
     {
     }
 
     /// <summary>The environments registered with this manager.</summary>
-    public IReadOnlyCollection<RuntimeKind> SupportedKinds => providers.Keys.ToArray();
+    public IReadOnlyCollection<Type> SupportedProviderTypes => providers.Keys.ToArray();
 
     private static IRuntimeProvider[] DefaultProviders(RuntimeSystemSearch search) =>
         [new NodeJsRuntimeProvider(search), new PythonRuntimeProvider(search)];
 
-    private IRuntimeProvider GetProvider(RuntimeKind kind) =>
-        providers.TryGetValue(kind, out var provider) ? provider : throw new ArgumentOutOfRangeException(nameof(kind));
+    /// <summary>Returns the registered provider for the supplied concrete type.</summary>
+    public IRuntimeProvider GetProvider(Type providerType)
+    {
+        ArgumentNullException.ThrowIfNull(providerType);
+        return providers.TryGetValue(providerType, out var provider)
+            ? provider
+            : throw new RuntimeProviderNotRegisteredException(providerType.FullName ?? providerType.Name);
+    }
 
     private sealed record InstalledRuntime(Version Version, string?[] Paths, DateTimeOffset Installed);
 
-    public Task<string?> ResolveRuntimePathAsync(RuntimeKind kind, Version? minimumVersion = null,
+    public Task<string?> ResolveRuntimePathAsync(Type providerType, Version? minimumVersion = null,
         CancellationToken cancellationToken = default) =>
-        ResolvePathAsync(kind, minimumVersion, cancellationToken);
+        ResolvePathAsync(providerType, minimumVersion, cancellationToken);
 
-    public async Task<string?> ResolveManagerPathAsync(RuntimeKind kind, string runtimePath,
+    public async Task<string?> ResolveManagerPathAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken = default) =>
-        (await ResolveManagerLaunchAsync(kind, runtimePath, cancellationToken))?.ExecutablePath;
+        (await ResolveManagerLaunchAsync(providerType, runtimePath, cancellationToken))?.ExecutablePath;
 
-    public async Task<IReadOnlyList<string>?> ResolveManagerArgsAsync(RuntimeKind kind, string runtimePath,
+    public async Task<IReadOnlyList<string>?> ResolveManagerArgsAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken = default) =>
-        (await ResolveManagerLaunchAsync(kind, runtimePath, cancellationToken))?.PrefixArguments;
+        (await ResolveManagerLaunchAsync(providerType, runtimePath, cancellationToken))?.PrefixArguments;
 
-    public async Task<RuntimeLaunch?> ResolveManagerLaunchAsync(RuntimeKind kind, string runtimePath,
+    public async Task<RuntimeLaunch?> ResolveManagerLaunchAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken = default)
     {
-        var installation = await FindInstallationAsync(kind, runtimePath, cancellationToken);
-        return installation is null ? null : GetProvider(kind).CreateManagerLaunch(installation, KindRoot(kind));
+        var installation = await FindInstallationAsync(providerType, runtimePath, cancellationToken);
+        return installation is null ? null : GetProvider(providerType).CreateManagerLaunch(installation, ProviderRoot(providerType));
     }
 
-    public async Task<RuntimeLaunch?> ResolveRuntimeLaunchAsync(RuntimeKind kind, string runtimePath,
+    public async Task<RuntimeLaunch?> ResolveRuntimeLaunchAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken = default)
     {
-        var installation = await FindInstallationAsync(kind, runtimePath, cancellationToken);
-        return installation is null ? null : GetProvider(kind).CreateRuntimeLaunch(installation);
+        var installation = await FindInstallationAsync(providerType, runtimePath, cancellationToken);
+        return installation is null ? null : GetProvider(providerType).CreateRuntimeLaunch(installation);
     }
 
-    public async Task<int?> RunRuntimeAsync(RuntimeKind kind, string runtimePath, IReadOnlyList<string> arguments,
+    public async Task<int?> RunRuntimeAsync(Type providerType, string runtimePath, IReadOnlyList<string> arguments,
         string workingDirectory, IReadOnlyDictionary<string, string?>? environment = null,
         CancellationToken cancellationToken = default)
     {
-        var launch = await ResolveRuntimeLaunchAsync(kind, runtimePath, cancellationToken);
+        var launch = await ResolveRuntimeLaunchAsync(providerType, runtimePath, cancellationToken);
         return launch is null ? null : await RuntimeProcess.RunLaunchAsync(launch.ExecutablePath, launch.PrefixArguments.Concat(arguments),
             workingDirectory, launch.Environment, environment, cancellationToken);
     }
 
-    public async Task<int?> RunManagerAsync(RuntimeKind kind, string runtimePath, IReadOnlyList<string> arguments,
+    public async Task<int?> RunManagerAsync(Type providerType, string runtimePath, IReadOnlyList<string> arguments,
         string workingDirectory, IReadOnlyDictionary<string, string?>? environment = null,
         CancellationToken cancellationToken = default)
     {
-        var launch = await ResolveManagerLaunchAsync(kind, runtimePath, cancellationToken);
+        var launch = await ResolveManagerLaunchAsync(providerType, runtimePath, cancellationToken);
         return launch is null ? null : await RuntimeProcess.RunLaunchAsync(launch.ExecutablePath, launch.PrefixArguments.Concat(arguments),
             workingDirectory, launch.Environment, environment, cancellationToken);
     }
 
-    private Task<RuntimeInstallation?> FindInstallationAsync(RuntimeKind kind, string runtimePath,
+    private Task<RuntimeInstallation?> FindInstallationAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken) =>
-        WithLockAsync(() => FindInstallationCoreAsync(kind, runtimePath, cancellationToken), cancellationToken);
+        WithLockAsync(() => FindInstallationCoreAsync(providerType, runtimePath, cancellationToken), cancellationToken);
 
-    private async Task<RuntimeInstallation?> FindInstallationCoreAsync(RuntimeKind kind, string runtimePath,
+    private async Task<RuntimeInstallation?> FindInstallationCoreAsync(Type providerType, string runtimePath,
         CancellationToken cancellationToken)
     {
         if (!Path.IsPathFullyQualified(runtimePath)) return null;
-        var local = ReadManaged(kind).FirstOrDefault(item => RuntimeSystemSearch.PathComparer.Equals(item.ExecutablePath, runtimePath));
+        var local = ReadManaged(providerType).FirstOrDefault(item => RuntimeSystemSearch.PathComparer.Equals(item.ExecutablePath, runtimePath));
         if (local is not null) return local;
-        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(providerType, cancellationToken))
         {
-            if (SameSystemPath(kind, system.ExecutablePath, runtimePath)) return system;
+            if (SameSystemPath(providerType, system.ExecutablePath, runtimePath)) return system;
         }
 
         return null;
     }
 
     /// <summary>Resolves or installs a compatible environment, throwing if the selected version is too old.</summary>
-    public Task<RuntimeInstallation> EnsureRuntimeAsync(RuntimeKind kind, Version? minimumVersion = null,
+    public Task<RuntimeInstallation> EnsureRuntimeAsync(Type providerType, Version? minimumVersion = null,
         CancellationToken cancellationToken = default) =>
-        WithLockAsync(() => ResolveCoreAsync(kind, minimumVersion, cancellationToken), cancellationToken);
+        WithLockAsync(() => ResolveCoreAsync(providerType, minimumVersion, cancellationToken), cancellationToken);
 
-    private async Task<string?> ResolvePathAsync(RuntimeKind kind, Version? minimum,
+    private async Task<string?> ResolvePathAsync(Type providerType, Version? minimum,
         CancellationToken cancellationToken)
     {
-        try { return (await EnsureRuntimeAsync(kind, minimum, cancellationToken)).ExecutablePath; }
+        try { return (await EnsureRuntimeAsync(providerType, minimum, cancellationToken)).ExecutablePath; }
         catch (RuntimeVersionTooOldException) { return null; }
     }
 
-    private async Task<RuntimeInstallation> ResolveCoreAsync(RuntimeKind kind, Version? minimum,
+    private async Task<RuntimeInstallation> ResolveCoreAsync(Type providerType, Version? minimum,
         CancellationToken cancellationToken)
     {
-        var provider = GetProvider(kind);
+        var provider = GetProvider(providerType);
         if (provider.MinimumSupportedVersion is { } supported && (minimum is null || minimum < supported))
             minimum = supported;
 
         bool Matches(Version version) => RuntimeVersion.MeetsMinimum(version, minimum);
-        var preference = preferences(kind);
-        var local = ReadManaged(kind).FirstOrDefault();
+        var preference = preferences(provider);
+        var local = ReadManaged(providerType).FirstOrDefault();
         if (preference.PreferLocal)
         {
-            if (local is null) return await InstallAsync(kind, minimum, cancellationToken);
-            EnsureMinimum(kind, local.Version, minimum);
+            if (local is null) return await InstallAsync(providerType, minimum, cancellationToken);
+            EnsureMinimum(providerType, local.Version, minimum);
             return local;
         }
 
         RuntimeInstallation? latestSystem = null;
-        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(providerType, cancellationToken))
         {
-            if (!preference.PreferLocal && preference.PreferredSystemPath is { } path && SameSystemPath(kind, system.ExecutablePath, path))
+            if (!preference.PreferLocal && preference.PreferredSystemPath is { } path && SameSystemPath(providerType, system.ExecutablePath, path))
             {
-                EnsureMinimum(kind, system.Version, minimum);
+                EnsureMinimum(providerType, system.Version, minimum);
                 return system;
             }
 
@@ -173,35 +183,35 @@ public sealed class RuntimeManager : IRuntimeManager
         }
 
         return latestSystem ?? (local is not null && Matches(local.Version) ? local : null)
-            ?? await InstallAsync(kind, minimum, cancellationToken);
+            ?? await InstallAsync(providerType, minimum, cancellationToken);
     }
 
-    public async Task<RuntimeStatus> InspectAsync(RuntimeKind kind, CancellationToken cancellationToken = default)
+    public async Task<RuntimeStatus> InspectAsync(Type providerType, CancellationToken cancellationToken = default)
     {
-        var local = ReadManaged(kind).FirstOrDefault();
+        var local = ReadManaged(providerType).FirstOrDefault();
         var systems = new List<RuntimeSystemInstallation>();
-        await foreach (var system in FindSystemInstallationsAsync(kind, cancellationToken))
+        await foreach (var system in FindSystemInstallationsAsync(providerType, cancellationToken))
         {
-            systems.Add(new RuntimeSystemInstallation(system, await ProbeManagerAsync(kind, system, cancellationToken)));
+            systems.Add(new RuntimeSystemInstallation(system, await ProbeManagerAsync(providerType, system, cancellationToken)));
         }
 
-        var preference = preferences(kind);
+        var preference = preferences(GetProvider(providerType));
         var preferred = preference.PreferredSystemPath is { } path
-            ? systems.FirstOrDefault(system => SameSystemPath(kind, system.Installation.ExecutablePath, path)) : null;
+            ? systems.FirstOrDefault(system => SameSystemPath(providerType, system.Installation.ExecutablePath, path)) : null;
         var active = preferred ?? systems.MaxBy(system => system.Installation.Version);
         return new RuntimeStatus(local, systems, active?.Installation.ExecutablePath, preference.PreferLocal,
-            await ProbeManagerAsync(kind, local, cancellationToken), preference.PreferredSystemPath);
+            await ProbeManagerAsync(providerType, local, cancellationToken), preference.PreferredSystemPath);
     }
 
     /// <summary>Installs or updates a managed environment independently of the current selection preference.</summary>
-    public Task<RuntimeInstallation> InstallOrUpdateAsync(RuntimeKind kind, CancellationToken cancellationToken = default) =>
-        WithLockAsync(() => InstallAsync(kind, null, cancellationToken), cancellationToken);
+    public Task<RuntimeInstallation> InstallOrUpdateAsync(Type providerType, CancellationToken cancellationToken = default) =>
+        WithLockAsync(() => InstallAsync(providerType, null, cancellationToken), cancellationToken);
 
     /// <summary>Removes managed installations for the requested environment.</summary>
-    public Task RemoveAsync(RuntimeKind kind, CancellationToken cancellationToken = default) =>
+    public Task RemoveAsync(Type providerType, CancellationToken cancellationToken = default) =>
         WithLockAsync(() =>
         {
-            var directory = KindRoot(kind);
+            var directory = ProviderRoot(providerType);
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
             return Task.FromResult(true);
         }, cancellationToken);
@@ -220,9 +230,9 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private Task<Version?> ProbeManagerAsync(RuntimeKind kind, RuntimeInstallation? installation,
+    private Task<Version?> ProbeManagerAsync(Type providerType, RuntimeInstallation? installation,
         CancellationToken cancellationToken) => installation?.PackageManagerPath is { } manager
-        ? GetProvider(kind).ProbeManagerVersionAsync(manager, cancellationToken)
+        ? GetProvider(providerType).ProbeManagerVersionAsync(manager, cancellationToken)
         : Task.FromResult<Version?>(null);
 
     private async Task<FileStream> LockInstallationAsync(CancellationToken cancellationToken)
@@ -245,16 +255,16 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private async Task<RuntimeInstallation> InstallAsync(RuntimeKind kind, Version? minimum,
+    private async Task<RuntimeInstallation> InstallAsync(Type providerType, Version? minimum,
         CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
-        var provider = GetProvider(kind);
+        var provider = GetProvider(providerType);
         if (provider.MinimumSupportedVersion is { } supported && (minimum is null || minimum < supported))
             minimum = supported;
-        var previous = ReadManaged(kind).FirstOrDefault(item => RuntimeVersion.MeetsMinimum(item.Version, minimum));
-        var directory = Directory.CreateDirectory(Path.Combine(KindRoot(kind), Guid.NewGuid().ToString("N"))).FullName;
+        var previous = ReadManaged(providerType).FirstOrDefault(item => RuntimeVersion.MeetsMinimum(item.Version, minimum));
+        var directory = Directory.CreateDirectory(Path.Combine(ProviderRoot(providerType), Guid.NewGuid().ToString("N"))).FullName;
         try
         {
             var paths = await provider.InstallAsync(directory, minimum, previous?.Version, http, timeout.Token);
@@ -263,18 +273,18 @@ public sealed class RuntimeManager : IRuntimeManager
                 Directory.Delete(directory, recursive: true);
                 return previous;
             }
-            if (paths is null) throw new RuntimeUnavailableException(kind);
+            if (paths is null) throw new RuntimeUnavailableException(provider.Id);
 
             var executable = ResolveChild(directory, paths.ExecutablePath);
             var manager = paths.PackageManagerPath is { } managerPath ? ResolveChild(directory, managerPath) : null;
             if (executable is null || (paths.PackageManagerPath is not null && manager is null) ||
                 await provider.ProbeRuntimeVersionAsync(executable, timeout.Token) is not { } found)
-                throw new RuntimeUnavailableException(kind);
-            EnsureMinimum(kind, found, minimum ?? provider.MinimumSupportedVersion);
+                throw new RuntimeUnavailableException(provider.Id);
+            EnsureMinimum(providerType, found, minimum ?? provider.MinimumSupportedVersion);
 
             var installation = new RuntimeInstallation(executable, found, manager);
             if (previous is not null && (previous.Version > found || previous.Version == found &&
-                !await HasNewerManagerAsync(kind, previous, installation, timeout.Token)))
+                !await HasNewerManagerAsync(providerType, previous, installation, timeout.Token)))
             {
                 Directory.Delete(directory, recursive: true);
                 return previous;
@@ -295,21 +305,21 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private async Task<bool> HasNewerManagerAsync(RuntimeKind kind, RuntimeInstallation previous,
+    private async Task<bool> HasNewerManagerAsync(Type providerType, RuntimeInstallation previous,
         RuntimeInstallation candidate, CancellationToken cancellationToken)
     {
         if (candidate.PackageManagerPath is null) return false;
         if (previous.PackageManagerPath is null) return true;
-        var current = await ProbeManagerAsync(kind, previous, cancellationToken);
-        var next = await ProbeManagerAsync(kind, candidate, cancellationToken);
+        var current = await ProbeManagerAsync(providerType, previous, cancellationToken);
+        var next = await ProbeManagerAsync(providerType, candidate, cancellationToken);
         return next is not null && (current is null || next > current);
     }
 
-    private string KindRoot(RuntimeKind kind) => Path.Combine(root, GetProvider(kind).StorageDirectoryName);
+    private string ProviderRoot(Type providerType) => Path.Combine(root, GetProvider(providerType).StorageDirectoryName);
 
-    private IEnumerable<RuntimeInstallation> ReadManaged(RuntimeKind kind)
+    private IEnumerable<RuntimeInstallation> ReadManaged(Type providerType)
     {
-        var directory = KindRoot(kind);
+        var directory = ProviderRoot(providerType);
         if (!Directory.Exists(directory)) return [];
 
         return Directory.EnumerateDirectories(directory)
@@ -355,10 +365,10 @@ public sealed class RuntimeManager : IRuntimeManager
             : null;
     }
 
-    private async IAsyncEnumerable<RuntimeInstallation> FindSystemInstallationsAsync(RuntimeKind kind,
+    private async IAsyncEnumerable<RuntimeInstallation> FindSystemInstallationsAsync(Type providerType,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var provider = GetProvider(kind);
+        var provider = GetProvider(providerType);
         var seen = new HashSet<string>(RuntimeSystemSearch.PathComparer);
         await foreach (var installation in provider.DiscoverSystemAsync(cancellationToken))
         {
@@ -368,15 +378,15 @@ public sealed class RuntimeManager : IRuntimeManager
         }
     }
 
-    private bool SameSystemPath(RuntimeKind kind, string first, string second)
+    private bool SameSystemPath(Type providerType, string first, string second)
     {
-        var provider = GetProvider(kind);
+        var provider = GetProvider(providerType);
         return RuntimeSystemSearch.PathComparer.Equals(provider.GetSystemIdentity(first), provider.GetSystemIdentity(second));
     }
 
-    private static void EnsureMinimum(RuntimeKind kind, Version found, Version? minimum)
+    private void EnsureMinimum(Type providerType, Version found, Version? minimum)
     {
         if (minimum is not null && !RuntimeVersion.MeetsMinimum(found, minimum))
-            throw new RuntimeVersionTooOldException(kind, found, minimum);
+            throw new RuntimeVersionTooOldException(GetProvider(providerType).Id, found, minimum);
     }
 }

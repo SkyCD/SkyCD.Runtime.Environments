@@ -10,7 +10,8 @@ namespace SkyCD.Runtime.Environments.Providers;
 /// <summary>Defines the environment-specific operations used by the runtime manager.</summary>
 public interface IRuntimeProvider
 {
-    RuntimeKind Kind { get; }
+    /// <summary>A unique, stable identifier for persisted application settings.</summary>
+    string Id { get; }
 
     /// <summary>A unique directory name for managed installations.</summary>
     string StorageDirectoryName { get; }

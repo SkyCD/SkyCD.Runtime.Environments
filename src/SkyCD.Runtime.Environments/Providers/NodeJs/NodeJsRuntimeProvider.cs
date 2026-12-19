@@ -24,7 +24,7 @@ public sealed class NodeJsRuntimeProvider : IRuntimeProvider
 
     internal NodeJsRuntimeProvider(RuntimeSystemSearch search) => this.search = search;
 
-    public RuntimeKind Kind => RuntimeKind.NodeJs;
+    public string Id => "NodeJs";
     public string StorageDirectoryName => "node";
     public Version? MinimumSupportedVersion => null;
 
@@ -80,12 +80,12 @@ public sealed class NodeJsRuntimeProvider : IRuntimeProvider
         var os = OperatingSystem.IsWindows() ? "win"
             : OperatingSystem.IsMacOS() ? "darwin"
             : OperatingSystem.IsLinux() ? "linux"
-            : throw new RuntimeUnavailableException(RuntimeKind.NodeJs);
+            : throw new RuntimeUnavailableException(Id);
         var arch = RuntimeInformation.ProcessArchitecture switch
         {
             Architecture.X64 => "x64",
             Architecture.Arm64 => "arm64",
-            _ => throw new RuntimeUnavailableException(RuntimeKind.NodeJs)
+            _ => throw new RuntimeUnavailableException(Id)
         };
         var zip = OperatingSystem.IsWindows();
         var platform = $"{os}-{arch}";
@@ -122,6 +122,6 @@ public sealed class NodeJsRuntimeProvider : IRuntimeProvider
             );
         }
 
-        throw new RuntimeUnavailableException(RuntimeKind.NodeJs);
+        throw new RuntimeUnavailableException(Id);
     }
 }
