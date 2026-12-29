@@ -8,7 +8,7 @@
         <ImplicitUsings>disable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <PackageId>SkyCD.Runtime.Environments</PackageId>
-        <Version>0.1.0-alpha.1</Version>
+        <Version>0.1.0</Version>
         <Authors>SkyCD contributors</Authors>
         <Description>Headless execution environment management for .NET applications.</Description>
         <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
@@ -16,6 +16,7 @@
         <RepositoryUrl>https://github.com/SkyCD/SkyCD.Runtime.Environments.git</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
         <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageTags>runtime;environments;headless;execution;cross-platform</PackageTags>
         <PackageIcon>package-icon.png</PackageIcon>
     </PropertyGroup>
     <ItemGroup>

@@ -7,6 +7,14 @@ Windows, Linux and macOS (x64 and ARM64).
 The library has no runtime NuGet dependencies. It provides its own public
 contracts, runtime selection models and assembly requirement attribute.
 
+## Installation
+
+```sh
+dotnet add package SkyCD.Runtime.Environments --version 0.1.0
+```
+
+[View the package on NuGet.org](https://www.nuget.org/packages/SkyCD.Runtime.Environments).
+
 ## Usage
 
 Create one manager for your application's runtime storage directory. Supply
@@ -117,5 +125,5 @@ dotnet test SkyCD.Runtime.Environments.slnx -c Release --no-restore
 dotnet pack src/SkyCD.Runtime.Environments -c Release --no-build -o artifacts
 ```
 
-The package is published to the SkyCD GitHub Packages feed when a
+The package is published to NuGet.org when a
 matching version tag is pushed.
